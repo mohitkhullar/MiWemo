@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMo Dashboard</title>
+<style>
+  :root { color-scheme: dark; font: 100%/1.5 system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #111818; color: #f0f8f6; }
+  main { max-width: 68rem; margin: auto; padding: clamp(1rem, 5vw, 4rem); }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+  h1 { margin: 0; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.05em; }
+  h2 { margin: 0; font-size: 1.25rem; overflow-wrap: anywhere; }
+  p { margin: .25rem 0; }
+  #status, .details { color: #acc4bc; }
+  #status { margin: .75rem 0 1.5rem; }
+  #devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+  article { background: #1b2927; border: 1px solid #344945; border-radius: 1rem; padding: 1.25rem; }
+  .details { font-size: .875rem; }
+  .controls { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: 1rem; }
+  .on { color: #91edbf; }
+  button { font: inherit; font-weight: 650; background: #28433d; color: inherit; border: 1px solid #587b71; border-radius: .5rem; padding: .45rem .8rem; cursor: pointer; }
+  button:hover:enabled { background: #385950; }
+  button:disabled { opacity: .55; cursor: wait; }
+  button.selected { background: #95e7bd; color: #14291f; }
+  label { display: grid; gap: .4rem; margin-top: 1rem; }
+  input { width: 100%; margin: 0; accent-color: #95e7bd; }
+  .error { color: #ffc29f; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>WeMo Dashboard</h1>
+    <div>
+      <button id="refresh">Refresh states</button>
+      <button id="discover">Discover devices</button>
+    </div>
+  </header>
+  <p id="status" role="status">Reading devices…</p>
+  <section id="devices" aria-label="WeMo devices"></section>
+</main>
+<script>
+  const status = document.querySelector('#status');
+  const grid = document.querySelector('#devices');
+  const refresh = document.querySelector('#refresh');
+  const discover = document.querySelector('#discover');
+  let devices = [];
+
+  async function request(path, body) {
+    const response = await fetch(path, body === undefined ? {} : {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    return data;
+  }
+
+  function element(tag, text, className = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = className;
+    return node;
+  }
+
+  function render() {
+    grid.replaceChildren();
+    for (const device of devices) {
+      const card = element('article', '');
+      card.append(
+        element('h2', device.name),
+        element('p', `${device.dimmer ? 'Dimmer' : 'Switch'} · ${device.address}`, 'details')
+      );
+      const row = element('div', '', 'controls');
+      row.append(element('span', device.on === null ? 'Unknown' : device.on ? 'On' : 'Off', device.on ? 'on' : ''));
+      const power = element('div', '');
+      for (const on of [true, false]) {
+        const button = element('button', on ? 'On' : 'Off', device.on === on ? 'selected' : '');
+        button.setAttribute('aria-label', `Turn ${device.name} ${on ? 'on' : 'off'}`);
+        button.setAttribute('aria-pressed', String(device.on === on));
+        button.addEventListener('click', () => update(device, {on}));
+        power.append(button, ' ');
+      }
+      row.append(power);
+      card.append(row);
+
+      if (device.dimmer) {
+        const label = element('label', '');
+        const caption = element('span', device.brightness === null ? 'Brightness unavailable' : `Brightness · ${device.brightness}%`);
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.min = 1;
+        slider.max = 100;
+        slider.value = device.brightness || 1;
+        slider.setAttribute('aria-label', `Brightness for ${device.name}`);
+        slider.addEventListener('input', () => caption.textContent = `Brightness · ${slider.value}%`);
+        slider.addEventListener('change', () => update(device, {brightness: slider.valueAsNumber}));
+        label.append(caption, slider);
+        card.append(label);
+      }
+      if (device.error) card.append(element('p', device.error, 'error'));
+      grid.append(card);
+    }
+  }
+
+  async function run(message, action) {
+    const controls = document.querySelectorAll('button, input');
+    for (const control of controls) control.disabled = true;
+    status.className = '';
+    status.textContent = message;
+    try {
+      await action();
+      status.textContent = devices.length
+        ? `${devices.length} WeMo ${devices.length === 1 ? 'device' : 'devices'} found`
+        : 'No WeMo switches or dimmers found. Try Discover devices again.';
+    } catch (error) {
+      status.className = 'error';
+      status.textContent = error.message;
+    } finally {
+      render();
+      refresh.disabled = discover.disabled = false;
+    }
+  }
+
+  function update(device, changes) {
+    run(`Updating ${device.name}…`, async () => {
+      const result = await request('/api/control', {id: device.id, ...changes});
+      devices = devices.map(item => item.id === result.id ? result : item);
+    });
+  }
+
+  function load(scan = false) {
+    run(scan ? 'Discovering WeMo devices…' : 'Reading device states…', async () => {
+      devices = scan ? await request('/api/discover', {}) : await request('/api/devices');
+    });
+  }
+
+  refresh.addEventListener('click', () => load());
+  discover.addEventListener('click', () => load(true));
+  load();
+</script>
+</body>
+</html>
